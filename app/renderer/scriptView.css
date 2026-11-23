@@ -353,3 +353,29 @@
   z-index: 3;
 }
 #script-view .sv-toast.hidden { display: none; }
+
+/* Speaker menu */
+#script-view .sv-speaker-menu {
+  position: absolute;
+  z-index: 5;
+  max-height: 240px;
+  overflow-y: auto;
+  background: var(--sv-field);
+  border: 1px solid var(--sv-field-border);
+  border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  padding: 4px 0;
+  font-size: 0.85em;
+}
+#script-view .sv-speaker-menu.hidden { display: none; }
+#script-view .sv-menu-item {
+  padding: 4px 12px;
+  cursor: pointer;
+  color: var(--sv-text);
+  white-space: nowrap;
+}
+#script-view .sv-menu-item.current { color: var(--sv-tag-speaker); font-weight: 600; }
+#script-view .sv-menu-item:hover,
+#script-view .sv-menu-item.active {
+  background: color-mix(in srgb, var(--sv-field-focus) 18%, transparent);
+}

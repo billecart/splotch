@@ -12,7 +12,8 @@ const EditorView = require("./editorView.js").EditorView;
 
 let root = null;
 let rowsEl = null;
-let datalistEl = null;
+let menuEl = null;
+let menu = null;                // open speaker menu: {input, items, active}
 let toastEl = null;
 let toastTimer = null;
 
@@ -126,10 +127,6 @@ function refreshSpeakers() {
         let m;
         while ((m = re.exec(text)) !== null) speakerCounts.set(m[1], (speakerCounts.get(m[1]) || 0) + 1);
     });
-    if (datalistEl) {
-        datalistEl.innerHTML = [...speakerCounts.keys()].sort()
-            .map(s => `<option value="${esc(s)}"></option>`).join("");
-    }
 }
 
 // Apply one model edit to the Ace document. Consecutive edits with the same
@@ -181,7 +178,7 @@ function speakerCell(row) {
     const isNew = value && (speakerCounts.get(value) || 0) <= 1;
     const title = isNew ? "New speaker: not used anywhere else in this project." : "Speaker";
     return `<div class="sv-speaker"><input class="sv-speaker-input${isNew ? " sv-new-speaker" : ""}" ` +
-           `list="sv-speakers" placeholder="speaker…" spellcheck="false" value="${esc(value)}" title="${esc(title)}"></div>`;
+           `placeholder="speaker…" spellcheck="false" value="${esc(value)}" title="${esc(title)}"></div>`;
 }
 
 function lineCell(row) {
@@ -195,7 +192,6 @@ function lineCell(row) {
     html += `<div class="sv-text${row.complex ? " sv-complex" : ""}" contenteditable="plaintext-only" spellcheck="true" ` +
             `data-placeholder="${placeholder}">${styledText(row.text.value)}</div>`;
     if (row.divert) html += `<span class="sv-chip sv-logic sv-jump" title="Divert: open in code view">${esc(row.divert.value)}</span>`;
-    if (row.comment) html += `<span class="sv-chip sv-comment sv-jump" title="${esc(row.comment.value)}">//</span>`;
     return html + "</div>";
 }
 
@@ -249,6 +245,9 @@ function renderAll() {
     const html = [];
     let lastBlank = false;
     rows.forEach(row => {
+        // Comments and TODOs are for the code view; Script view shows only
+        // what plays.
+        if (row.type === "logic" && (row.kind === "comment" || row.kind === "todo")) return;
         const blank = row.type === "blank" && !isEditable(row);
         if (blank && lastBlank) return;
         lastBlank = blank;
@@ -582,6 +581,55 @@ function addLineAtEnd() {
     focusField(last.index + 1, "text");
 }
 
+// Speaker menu: every speaker in the project. It only filters once the
+// writer types, so the current speaker never hides the others.
+function openSpeakerMenu(input, filter) {
+    const all = [...speakerCounts.keys()].sort();
+    const query = filter ? input.value.trim().toLowerCase() : "";
+    const items = query ? all.filter(s => s.toLowerCase().includes(query)) : all;
+    if (!items.length) return closeSpeakerMenu();
+    const current = input.value.trim();
+    const active = filter ? 0 : items.indexOf(current);
+    menu = { input, items, active };
+    renderSpeakerMenu();
+
+    const rect = input.getBoundingClientRect();
+    const rootRect = root.getBoundingClientRect();
+    menuEl.style.top = (rect.bottom - rootRect.top + root.scrollTop + 2) + "px";
+    menuEl.style.left = (rect.left - rootRect.left + root.scrollLeft) + "px";
+    menuEl.style.minWidth = rect.width + "px";
+    menuEl.classList.remove("hidden");
+}
+
+function renderSpeakerMenu() {
+    const current = menu.input.value.trim();
+    menuEl.innerHTML = menu.items.map((s, i) =>
+        `<div class="sv-menu-item${s === current ? " current" : ""}${i === menu.active ? " active" : ""}" ` +
+        `data-value="${esc(s)}">${esc(s)}</div>`).join("");
+    const active = menuEl.querySelector(".active");
+    if (active) active.scrollIntoView({ block: "nearest" });
+}
+
+function closeSpeakerMenu() {
+    menu = null;
+    if (menuEl) menuEl.classList.add("hidden");
+}
+
+function moveSpeakerMenu(input, direction) {
+    if (!menu || menu.input !== input) return openSpeakerMenu(input, false);
+    const n = menu.items.length;
+    menu.active = menu.active < 0 ? (direction > 0 ? 0 : n - 1) : (menu.active + direction + n) % n;
+    renderSpeakerMenu();
+}
+
+function pickSpeaker(input, value) {
+    const index = rowIndexOf(input);
+    closeSpeakerMenu();
+    input.value = value;
+    onSpeakerChange(input);     // re-renders the row
+    focusField(index, "text");
+}
+
 function goToCode(index) {
     setVisible(false);
     EditorView.gotoRow(index);
@@ -594,6 +642,7 @@ function goToCode(index) {
 function wire() {
     rowsEl.addEventListener("input", (e) => {
         if (e.target.classList.contains("sv-text")) onTextInput(e.target);
+        else if (e.target.classList.contains("sv-speaker-input")) openSpeakerMenu(e.target, true);
     });
 
     rowsEl.addEventListener("beforeinput", (e) => {
@@ -648,8 +697,19 @@ function wire() {
                 moveVertical(el, 1);
             }
         } else if (el.classList.contains("sv-speaker-input")) {
-            if (e.key === "Enter") {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 e.preventDefault();
+                moveSpeakerMenu(el, e.key === "ArrowDown" ? 1 : -1);
+            } else if (e.key === "Escape") {
+                e.preventDefault();
+                closeSpeakerMenu();
+            } else if (e.key === "Enter") {
+                e.preventDefault();
+                if (menu && menu.input === el && menu.active >= 0) {
+                    pickSpeaker(el, menu.items[menu.active]);
+                    return;
+                }
+                closeSpeakerMenu();
                 const index = rowIndexOf(el);
                 el.blur();              // fires change → applies the speaker
                 focusField(index, "text");
@@ -668,6 +728,7 @@ function wire() {
     });
 
     rowsEl.addEventListener("focusin", (e) => {
+        if (e.target.classList.contains("sv-speaker-input")) openSpeakerMenu(e.target, false);
         const index = rowIndexOf(e.target);
         if (index !== null) lastFocusedIndex = index;
         lastEditKey = null;
@@ -675,6 +736,7 @@ function wire() {
     });
 
     rowsEl.addEventListener("focusout", (e) => {
+        if (menu && e.target === menu.input) closeSpeakerMenu();
         if (e.target.classList && e.target.classList.contains("sv-text")) onTextBlur(e.target);
     });
 
@@ -683,6 +745,7 @@ function wire() {
         const index = rowIndexOf(target);
 
         if (target.classList.contains("sv-add-line-btn")) return addLineAtEnd();
+        if (target.classList.contains("sv-speaker-input") && !menu) return openSpeakerMenu(target, false);
         if (index === null) return;
 
         if (e.altKey) { e.preventDefault(); return goToCode(index); }
@@ -757,7 +820,12 @@ function init() {
     root = document.getElementById("script-view");
     if (!root) return;
     rowsEl = root.querySelector(".sv-rows");
-    datalistEl = root.querySelector("#sv-speakers");
+    menuEl = root.querySelector(".sv-speaker-menu");
+    menuEl.addEventListener("mousedown", (e) => e.preventDefault()); // keep focus in the input
+    menuEl.addEventListener("click", (e) => {
+        const item = e.target.closest(".sv-menu-item");
+        if (item && menu) pickSpeaker(menu.input, item.dataset.value);
+    });
     toastEl = root.querySelector(".sv-toast");
     wire();
 }
