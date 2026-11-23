@@ -1,4 +1,5 @@
 const {app, BrowserWindow, ipcMain, dialog, Menu} = require('electron')
+const fs = require('fs');
 const i18n = require("./i18n/i18n.js")
 const {ProjectWindow} = require("./projectWindow.js");
 const {DocumentationWindow} = require("./documentationWindow.js");
@@ -355,9 +356,13 @@ app.on('ready', function () {
         pendingPathToOpen = null;
     }
     
-    // Otherwise, show new empty window
+    // Otherwise, reopen the latest document, or show a new empty window
     else {
-        ProjectWindow.createEmpty();
+        const latestFile = ProjectWindow.getRecentFiles()[0];
+        if( latestFile && fs.existsSync(latestFile) )
+            ProjectWindow.open(latestFile);
+        else
+            ProjectWindow.createEmpty();
     }
 
     // Setup last stored theme

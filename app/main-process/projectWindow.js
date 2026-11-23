@@ -286,10 +286,9 @@ ProjectWindow.clearRecentFiles = function() {
 
 function addRecentFile(filePath) {
     const resolvedFilePath = path.resolve(filePath);
-    const recentFiles = ProjectWindow.getRecentFiles();
-    const newRecentFiles = recentFiles.indexOf(resolvedFilePath) >= 0 ?
-        recentFiles :
-        [resolvedFilePath].concat(recentFiles).slice(0, 5);
+    // Most recent first, so the top entry is what reopens on launch.
+    const recentFiles = ProjectWindow.getRecentFiles().filter(f => f != resolvedFilePath);
+    const newRecentFiles = [resolvedFilePath].concat(recentFiles).slice(0, 5);
     fs.writeFileSync(recentFilesPath, JSON.stringify(newRecentFiles), {
         encoding: "utf-8"
     });
