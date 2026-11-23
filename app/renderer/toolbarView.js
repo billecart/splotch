@@ -117,6 +117,11 @@ $(document).ready(function() {
         event.preventDefault();
     });
 
+    $("#toolbar .script-toggle.button").on("click", function(event) {
+        events.toggleScriptView();
+        event.preventDefault();
+    });
+
     $("#toolbar .nav-back.button").on("click", function(event) {
         events.navigateBack();
         event.preventDefault();

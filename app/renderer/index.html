@@ -20,6 +20,7 @@
     <link rel="stylesheet" href="dark.css">
     <link rel="stylesheet" href="contrast.css">
     <link rel="stylesheet" href="focus.css">
+    <link rel="stylesheet" href="scriptView.css">
 
     <div class="window">
       
@@ -37,6 +38,9 @@
 
           <div class="button knot-toggle" title="Toggle knot browser">
             <span class="icon ink-icon icon-category"></span>
+          </div>
+          <div class="button script-toggle" title="Script view (⇧⌘E)">
+            <span class="icon icon-doc-text"></span>
           </div>
           <div class="button nav-back" title="Navigate back">
             <span class="icon icon-left-dir"></span>
@@ -115,7 +119,17 @@
           <div class="split hidden"></div>
 
           <div class="twopane">
-            <div id="editor"></div>
+            <div id="editor-pane">
+              <div id="editor"></div>
+              <div id="script-view" class="hidden">
+                <div class="sv-header">
+                  <span>Speaker</span><span>Line</span><span>Tags</span>
+                </div>
+                <div class="sv-rows"></div>
+                <datalist id="sv-speakers"></datalist>
+                <div class="sv-toast hidden"></div>
+              </div>
+            </div>
             
             <div class="split"></div>
 

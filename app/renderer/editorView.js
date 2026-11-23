@@ -17,6 +17,11 @@ var currentInkFile = null;
 var localHighlightStore = new LocalHighlightStore();
 var showPerformedLines = false;
 
+// Script view listens to document changes and file switches.
+var docChangeListeners = [];
+var fileShownListeners = [];
+var gotoListeners = [];
+
 // Used when reloading files so that cursor doesn't jump back to the top
 var savedCursorPos = null;
 var savedScrollRow = null;
@@ -40,9 +45,10 @@ editor.setOptions({
 // path it's debounced. Direct callers (file switch, toggles, highlight edits)
 // still refresh immediately.
 const refreshLocalDecorationsDebounced = debounce(() => refreshLocalDecorations(), 150);
-editor.on("change", () => {
+editor.on("change", (delta) => {
     refreshLocalDecorationsDebounced();
     events.change();
+    docChangeListeners.forEach(cb => cb(delta));
 });
 editor.on("changeSelection", ()=>{
     events.changedLine(editor.getCursorPosition());
@@ -361,7 +367,12 @@ exports.EditorView = {
     getValue: () => { return editor.getValue(); },
     setValue: (v) => { editor.setValue(v); },
     insert: (txt) => editor.insert(txt),
-    gotoLine: (row, col) => { editor.gotoLine(row, col); editor.focus(); },
+    gotoLine: (row, col) => {
+        editor.gotoLine(row, col);
+        editor.focus();
+        gotoListeners.forEach(cb => cb(row - 1));
+    },
+    onGoto: (cb) => gotoListeners.push(cb),
     addError: addError,
     setErrors: setErrors,
     setFiles: (inkFiles) => {
@@ -378,6 +389,7 @@ exports.EditorView = {
         editor.setSession(inkFile.getAceSession());
         refreshLocalDecorations();
         editor.focus();
+        fileShownListeners.forEach(cb => cb(inkFile));
     },
     focus: () => { editor.focus(); },
     saveCursorPos: () => { 
@@ -398,6 +410,28 @@ exports.EditorView = {
         refreshLocalDecorations();
     },
     isPerformedLinesVisible: () => showPerformedLines,
+
+    // Script view support. Edits go through the Ace session so they land in
+    // the undo stack and trigger live compile / dirty state like typing does.
+    getCurrentInkFile: () => currentInkFile,
+    onDocChange: (cb) => docChangeListeners.push(cb),
+    onFileShown: (cb) => fileShownListeners.push(cb),
+    applyEdit: (e, mergeWithPrevious) => {
+        const session = editor.session;
+        if (mergeWithPrevious) session.mergeUndoDeltas = true;
+        const range = new Range(e.start.row, e.start.column, e.end.row, e.end.column);
+        if (e.text === "") session.remove(range);
+        else session.replace(range, e.text);
+    },
+    markUndoGroup: () => editor.session.markUndoGroup(),
+    undo: () => editor.undo(),
+    redo: () => editor.redo(),
+    getCursorRow: () => editor.getCursorPosition().row,
+    gotoRow: (row) => {
+        editor.gotoLine(row + 1, 0, false);
+        editor.scrollToLine(row, true, false);
+    },
+    resize: () => editor.resize(),
     highlightSelection: highlightSelection,
     removeHighlight: removeHighlight,
     nextHighlight: () => moveToHighlight(1),

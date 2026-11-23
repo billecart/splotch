@@ -519,13 +519,26 @@ img.issue-icon.warning {
   top: 34px;
 }
 
-#editor {
+#editor-pane {
   display: block;
   position: absolute;
   top: 0;
   bottom: 0;
   left: 0;
   right: 50%;
+}
+
+#editor {
+  display: block;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  right: 0;
+}
+
+#editor.hidden {
+  display: none;
 }
 
 #editor .ace-error {

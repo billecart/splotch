@@ -25,6 +25,7 @@ const LiveCompiler = require("./liveCompiler.js").LiveCompiler;
 const InkProject = require("./inkProject.js").InkProject;
 const NavHistory = require("./navHistory.js").NavHistory;
 const GotoAnything = require("./goto.js").GotoAnything;
+const ScriptView = require("./scriptView.js").ScriptView;
 const i18n = require("./i18n.js");
 
 InkProject.setEvents({
@@ -289,6 +290,7 @@ ExpressionWatchView.setEvents({
 
 ToolbarView.setEvents({
     toggleSidebar: (id, buttonId) => { NavView.toggle(id, buttonId); },
+    toggleScriptView: () => ScriptView.toggle(),
     navigateBack: () => NavHistory.back(),
     navigateForward: () => NavHistory.forward(),
     selectIssue: gotoIssue,
@@ -349,6 +351,18 @@ ipc.on("set-tags-visible", (event, visible) => {
         $("#main").addClass("hideTags");
 });
 
+ScriptView.setEvents({
+    visibilityChanged: (visible) => {
+        $("#toolbar .script-toggle.button").toggleClass("selected", visible);
+    },
+    projectTexts: () => {
+        const project = InkProject.currentProject;
+        return project ? project.files.map(f => f.getValue()) : [];
+    }
+});
+
+ipc.on("toggle-script-view", () => ScriptView.toggle());
+
 ipc.on("set-performed-lines-visible", (event, visible) => {
     EditorView.setPerformedLinesVisible(visible);
 });
@@ -395,6 +409,7 @@ ipc.on("zoom", (event, amount) => {
     if(amount > 2) {
         editorEl.style.fontSize = 12 * amount / 100 + "px";
         playerEl.style.fontSize = 14 * amount / 100 + "px";
+        ScriptView.setFontSize(14 * amount / 100 + "px");
     } else {
 
         if(currentSize == "") {
@@ -414,6 +429,7 @@ ipc.on("zoom", (event, amount) => {
         
         editorEl.style.fontSize = currentSize + "px";
         playerEl.style.fontSize = currentSize + "px";
+        ScriptView.setFontSize(currentSize + "px");
     }
 
 });

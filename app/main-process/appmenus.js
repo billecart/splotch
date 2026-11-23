@@ -285,6 +285,12 @@ function refresh() {
             label: i18n._("&View"),
             submenu: [
                 {
+                    label: i18n._("Script View"),
+                    accelerator: 'CmdOrCtrl+Shift+E',
+                    click: callbacks.toggleScriptView
+                },
+                { type: "separator" },
+                {
                     label: i18n._('Toggle Full Screen'),
                     accelerator: process.platform === 'darwin' ? 'Ctrl+Command+F' : 'F11',
                     click(item, focusedWindow) {

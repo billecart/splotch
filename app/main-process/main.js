@@ -229,6 +229,9 @@ app.on('ready', function () {
         toggleTags: (item, focusedWindow, event) => {
             focusedWindow.webContents.send("set-tags-visible", item.checked);
         },
+        toggleScriptView: (item, focusedWindow) => {
+            if (focusedWindow) focusedWindow.webContents.send("toggle-script-view");
+        },
         togglePerformedLines: (item, focusedWindow) => {
             ProjectWindow.addOrChangeViewSetting('showPerformedLines', item.checked);
             if (focusedWindow) focusedWindow.webContents.send("set-performed-lines-visible", item.checked);
