@@ -111,6 +111,24 @@ ipcMain.handle("try-close", async (event) =>{
     
 })
 
+// Saving an ink file that has also been changed on disk
+ipcMain.handle("ask-which-version", async (event, filename) => {
+    const answers = ["mine", "disk", "cancel"];
+    const { response } = await dialog.showMessageBox(BrowserWindow.fromWebContents(event.sender), {
+        type: "warning",
+        message: `“${filename}” ` + i18n._("was also changed outside splotch"),
+        detail: i18n._("Which version do you want to keep?"),
+        buttons: [
+            i18n._("Mine"),
+            i18n._("The other one"),
+            i18n._("Cancel")
+        ],
+        defaultId: 2,
+        cancelId: 2
+    });
+    return answers[response];
+})
+
 let isQuitting = false;
 
 // Note: this must be the *only* "open-file" listener. Registering a second one

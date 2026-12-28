@@ -1,10 +1,9 @@
 const path = require("path");
-const fs = require("fs");
 const assert = require("assert");
 
 const {ipcRenderer} = require("electron")
-const mkdirp = require('mkdirp');
 
+const { readText, writeTextSafely } = require("./diskFile.js");
 const InkFileSymbols = require("./inkFileSymbols.js").InkFileSymbols;
 
 const Document = ace.require('ace/document').Document;
@@ -73,10 +72,13 @@ function InkFile(anyPath, mainInkFile, isBrandNew, inkMode, events) {
     // in sync with the (potentially unsaved) editor version.
     this.compilerVersionDirty = true;
 
-    // Flag used to ignore a file system watch event that causes the project
-    // to attempt to reload data that has just changed on disk. When the
-    // save was our own, we can safely ignore it.
-    this.justSaved = false;
+    // Exact text that we last read from or wrote to disk, or null if the file
+    // isn't there. If the disk no longer matches this, then someone else has
+    // changed the file.
+    this.diskContent = null;
+
+    // Reading, saving and asking about a file happen strictly one at a time
+    this.diskOperation = Promise.resolve();
 
     this.symbols = new InkFileSymbols(this, {
         includesChanged: (includes) => {
@@ -104,8 +106,7 @@ function InkFile(anyPath, mainInkFile, isBrandNew, inkMode, events) {
     this.aceDocument.on("change", () => {
         this.hasUnsavedChanges = true;
         this.compilerVersionDirty = true;
-        this.justSaved = false;
-        
+
         if( !this.justLoadedContent ) 
             this.events.fileChanged();
     });
@@ -154,120 +155,155 @@ InkFile.prototype.getAceSession = function() {
     return this.aceSession;
 }
 
-InkFile.prototype.save = function(afterSaveCallback) {
+InkFile.prototype.queueDiskOperation = function(operation) {
+    var result = this.diskOperation.then(operation);
+    this.diskOperation = result.catch(() => {});
+    return result;
+}
 
+// Resolves to true if everything in the editor is now on disk, or false if the
+// user cancelled. Rejects if the file couldn't be saved.
+InkFile.prototype.save = function() {
     assert(this.isMain() || this.mainInkFile.projectDir, "Main ink file must be saved before we can save include files.");
+    return this.queueDiskOperation(() => this.saveNow());
+}
+
+InkFile.prototype.saveNow = async function() {
 
     // Need to show save path dialog?
     if( !this.absolutePath() ) {
-        ipcRenderer.invoke("showSaveDialog", { filters: [
+        let result = await ipcRenderer.invoke("showSaveDialog", { filters: [
             { name: 'Ink files', extensions: ['ink'] },
             { name: 'Text files', extensions: ['txt'] }
-        ]}).then((result) => {
-            console.log(result);
-            let savedPath = result.filePath;
-            if( savedPath ) {
+        ]});
+        let savedPath = result.filePath;
+        if( !savedPath ) return false;
 
-                // If we're showing a save dialog, assume we're in the main ink file
-                assert(this.isMain());
-                this.relPath = path.basename(savedPath);
-                this.projectDir = path.dirname(savedPath);
+        // If we're showing a save dialog, assume we're in the main ink file
+        assert(this.isMain());
+        this.relPath = path.basename(savedPath);
+        this.projectDir = path.dirname(savedPath);
+        this.hasUnsavedChanges = true;
 
-                // Loop back round for a quick save now we have the path
-                this.save(afterSaveCallback);
-            } else {
-                if( afterSaveCallback )
-                    afterSaveCallback(false);
-            }
-        });
+        // The dialog has already asked about replacing an existing file
+        this.diskContent = await readText(savedPath);
     }
 
-    // Quick save to existing path
-    else {
-        this.justSaved = true;
-        var fileContent = this.aceDocument.getValue() || "";
-        
-        // Ensure that the enclosing folder exists beforehand
-        var fileAbsPath = this.absolutePath();
-        var fileDirectory = path.dirname(fileAbsPath);
-        mkdirp.sync(fileDirectory);
+    if( !this.hasUnsavedChanges ) return true;
 
-        fs.writeFile(fileAbsPath, fileContent, "utf8", (err) => {
-            if( err ) 
-                afterSaveCallback(false);
-            else {
-                this.hasUnsavedChanges = false;
-                afterSaveCallback(true);
-            }
-        })
+    // Never write over a version that we haven't seen. Look again after each
+    // answer, since the file could have changed while we were asking.
+    var onDisk = await readText(this.absolutePath());
+    while( onDisk !== null && onDisk !== this.diskContent && onDisk !== this.getValue() ) {
+        let choice = await this.events.askWhichVersion();
+        if( choice == "disk" ) {
+            // Undo brings back the user's own version
+            this.reload(onDisk, true);
+            return true;
+        }
+        if( choice != "mine" ) return false;
+
+        this.diskContent = onDisk;
+        onDisk = await readText(this.absolutePath());
     }
+
+    var fileContent = this.getValue();
+    if( onDisk !== fileContent )
+        await writeTextSafely(this.absolutePath(), fileContent);
+
+    this.diskContent = fileContent;
+
+    // There may have been more typing while we were writing
+    this.hasUnsavedChanges = this.getValue() !== fileContent;
+    return true;
 }
 
-InkFile.prototype.deleteFromDisk = function() {
-    var absPath = this.absolutePath();
-    if( absPath )
-        fs.exists(absPath, (exists) => { if( exists ) fs.unlink(absPath) });
+// The file may have changed on disk. Resolves to "missing" if it's gone.
+InkFile.prototype.checkDisk = function() {
+    return this.queueDiskOperation(async () => {
+        var onDisk = await readText(this.absolutePath());
+
+        if( onDisk === null ) {
+            this.diskContent = null;
+            return "missing";
+        }
+
+        // Nothing new, for example because it was our own save
+        if( onDisk === this.diskContent ) return "unchanged";
+
+        // Both versions happen to be the same
+        if( onDisk === this.getValue() ) {
+            this.diskContent = onDisk;
+            this.hasUnsavedChanges = false;
+            return "unchanged";
+        }
+
+        // Don't interrupt someone who's typing. We ask when they save.
+        if( this.hasUnsavedChanges ) return "conflict";
+
+        this.reload(onDisk, false);
+        return "reloaded";
+    });
 }
 
 InkFile.prototype.tryLoadFromDisk = function(loadCallback) {
 
-    // Only being told to load from disk because the InkProject detected
-    // a change event that was our own save? Ignore it just this once.
-    if( this.justSaved ) {
-        this.justSaved = false;
-        return;
-    }
-
-    // Simplify code below by using a fallback
-    loadCallback = loadCallback || (err => {});
-
-    var absPath = this.absolutePath();
-    if( !absPath ) {
+    if( !this.absolutePath() ) {
         loadCallback("File doesn't yet have a project directory");
         return;
     }
 
-    fs.stat(absPath, (err, stats) => {
-        if( err || !stats.isFile() ) { 
-            loadCallback(err.message || "ink file not found");
+    this.queueDiskOperation(async () => {
+        var onDisk = null;
+        var error = "ink file not found";
+        try {
+            onDisk = await readText(this.absolutePath());
+        } catch(err) {
+            console.error("Failed to load ink file at: "+this.absolutePath());
+            error = err.message;
+        }
+
+        if( onDisk === null ) {
+            loadCallback(error);
             return;
         }
 
-        fs.readFile(absPath, 'utf8', (err, data) => {
-            if( err ) {
-                console.error("Failed to load include at: "+absPath);
-                loadCallback(err.message);
-                return;
-            }
-
-            // Strip any BOM
-            // https://en.wikipedia.org/wiki/Byte_order_mark
-            data = data.replace(/^\uFEFF/, '');
-
-            // Success - fire this callback before other callbacks 
-            // like document change get fired
-            loadCallback(null);
-
-            // Temporarily set justLoadedContent to true so that
-            // we don't get a double fileChanged callback before
-            // we're ready for it.
-            // TODO: Verify this is true - can we simplify?
-            this.justLoadedContent = true;
-
-            this.aceDocument.setValue(data);
-            if( this.aceSession ) this.aceSession.setUndoManager(new ace.UndoManager());
-            this.hasUnsavedChanges = false;
-            this.events.fileChanged();
-
-            // Force immediate symbol re-parse (rather than the lazy scheduling)
-            // in the newly loaded state so that we gather the includes and
-            // project structure ASAP.
-            this.symbols.parse();
-
-            this.justLoadedContent = false;
-        });
-
+        // Success - fire this callback before other callbacks 
+        // like document change get fired
+        loadCallback(null);
+        this.showDiskContent(onDisk, false);
     });
+}
+
+// Replace what's in the editor with a newer version from disk
+InkFile.prototype.reload = function(onDisk, canUndo) {
+    this.events.willReload();
+    this.showDiskContent(onDisk, canUndo);
+    this.events.didReload();
+}
+
+InkFile.prototype.showDiskContent = function(onDisk, canUndo) {
+    this.diskContent = onDisk;
+
+    // Temporarily set justLoadedContent to true so that
+    // we don't get a double fileChanged callback before
+    // we're ready for it.
+    // TODO: Verify this is true - can we simplify?
+    this.justLoadedContent = true;
+
+    // Strip any BOM
+    // https://en.wikipedia.org/wiki/Byte_order_mark
+    this.aceDocument.setValue(onDisk.replace(/^\uFEFF/, ''));
+    if( this.aceSession && !canUndo ) this.aceSession.setUndoManager(new ace.UndoManager());
+    this.hasUnsavedChanges = false;
+    this.events.fileChanged();
+
+    // Force immediate symbol re-parse (rather than the lazy scheduling)
+    // in the newly loaded state so that we gather the includes and
+    // project structure ASAP.
+    this.symbols.parse();
+
+    this.justLoadedContent = false;
 }
 
 InkFile.prototype.addIncludeLine = function(relativePath) {

@@ -41,7 +41,7 @@ function InkProject(mainInkFilePath) {
     // Wait for all project files to be found before starting first compilation
     this.ready = false;
 
-    // Make sure a project save is atomic   
+    // Only one project save at a time
     this.saveActive = false;
 
     this.startFileWatching();
@@ -71,8 +71,20 @@ InkProject.prototype.createInkFile = function(anyPath, isBrandNew, loadErrorCall
         loadError: err => {
             if( loadErrorCallback )
                 loadErrorCallback(err);
-        }
+        },
 
+        // Saving a file that has also been changed on disk
+        askWhichVersion: () => ipcRenderer.invoke("ask-which-version", inkFile.relativePath()),
+
+        willReload: () => {
+            if( this.activeInkFile == inkFile )
+                EditorView.saveCursorPos();
+        },
+
+        didReload: () => {
+            if( this.activeInkFile == inkFile )
+                setImmediate(() => EditorView.restoreCursorPos());
+        }
 
     });
 
@@ -180,6 +192,15 @@ InkProject.prototype.sortFileList = function() {
     } );
 }
 
+// Call after a file has been saved, reloaded or found to be missing
+InkProject.prototype.refreshUnsavedState = function(inkFile) {
+    this.unsavedFiles = _.without(this.unsavedFiles, inkFile);
+    if( inkFile.hasUnsavedChanges && this.files.contains(inkFile) )
+        this.unsavedFiles.push(inkFile);
+
+    this.refreshUnsavedChanges();
+}
+
 InkProject.prototype.refreshUnsavedChanges = function() {
 
     this.hasUnsavedChanges = this.unsavedFiles.length > 0;
@@ -228,65 +249,66 @@ InkProject.prototype.startFileWatching = function() {
         return true; // yes, it was a settings file
     }
 
+    const findInkFile = fileAbsPath => {
+        const relPath = path.relative(this.mainInk.projectDir, fileAbsPath);
+        return _.find(this.files, f => f.relativePath() == relPath);
+    };
+
     this.fileWatcher.on("add", newlyFoundAbsFilePath => {
-        if( this.saveActive ) return; // ignore file watching while atomic save is active
         if( tryUpdateSettingsFile(newlyFoundAbsFilePath) ) return;
         if (!isInkFile(newlyFoundAbsFilePath)) { return; }
 
-        var relPath = path.relative(this.mainInk.projectDir, newlyFoundAbsFilePath);
-        var existingFile = _.find(this.files, f => f.relativePath() == relPath);
-        if( !existingFile ) {
-            console.log("Watch found new file - creating it: "+relPath);
+        // Some programs save by replacing the file, which can look like a new one
+        var existingFile = findInkFile(newlyFoundAbsFilePath);
+        if( existingFile ) {
+            this.checkFileOnDisk(existingFile);
+            return;
+        }
 
-            let newFile = this.createInkFile(newlyFoundAbsFilePath, isBrandNew = false, err => {
-                alert(`${i18n._("Failed to load ink file:")} ${err}`);
-                this.files.remove(newFile);
-                this.refreshIncludes();
-            });
+        console.log("Watch found new file - creating it: "+newlyFoundAbsFilePath);
 
-            // TODO: Find a way to refresh includes without spamming it
+        let newFile = this.createInkFile(newlyFoundAbsFilePath, isBrandNew = false, err => {
+            alert(`${i18n._("Failed to load ink file:")} ${err}`);
+            this.files.remove(newFile);
             this.refreshIncludes();
-        } else {
-            console.log("Watch found file but it already existed: "+relPath);
-        }
+        });
+
+        // TODO: Find a way to refresh includes without spamming it
+        this.refreshIncludes();
     });
 
-    this.fileWatcher.on("change", updatedAbsFilePath => {
-        if( this.saveActive ) return; // ignore file watching while atomic save is active
-        if( tryUpdateSettingsFile(updatedAbsFilePath) ) return;
-        if (!isInkFile(updatedAbsFilePath)) { return; }
+    const checkKnownFile = fileAbsPath => {
+        if( tryUpdateSettingsFile(fileAbsPath) ) return;
+        if (!isInkFile(fileAbsPath)) { return; }
 
-        var relPath = path.relative(this.mainInk.projectDir, updatedAbsFilePath);
-        var inkFile = _.find(this.files, f => f.relativePath() == relPath);
-        if( inkFile ) {
-            // TODO: maybe ask user if they want to overwrite? not sure I want to though
-            if( !inkFile.hasUnsavedChanges ) {
-
-                if( this.activeInkFile == inkFile )
-                    EditorView.saveCursorPos();
-
-                inkFile.tryLoadFromDisk(err => {
-                    if( !err && this.activeInkFile == inkFile )
-                        setImmediate(() => EditorView.restoreCursorPos());
-                });
-            }
-        }
-    });
-    this.fileWatcher.on("unlink", removedAbsFilePath => {
-        if( this.saveActive ) return; // ignore file watching while atomic save is active
-        if( tryUpdateSettingsFile(removedAbsFilePath) ) return;
-        if (!isInkFile(removedAbsFilePath)) { return; }
-
-        var relPath = path.relative(this.mainInk.projectDir, removedAbsFilePath);
-        var inkFile = _.find(this.files, f => f.relativePath() == relPath);
-        if( inkFile ) {
-            if( !inkFile.hasUnsavedChanges && inkFile != this.mainInk ) {
-                this.deleteInkFile(inkFile);
-            }
-        }
-    });
+        var inkFile = findInkFile(fileAbsPath);
+        if( inkFile ) this.checkFileOnDisk(inkFile);
+    };
+    this.fileWatcher.on("change", checkKnownFile);
+    this.fileWatcher.on("unlink", checkKnownFile);
 
     this.fileWatcher.on("ready", () => this.ready = true);
+}
+
+// Catch up with a file that may have been changed or removed outside splotch
+InkProject.prototype.checkFileOnDisk = async function(inkFile) {
+    try {
+        let result = await inkFile.checkDisk();
+
+        if( result == "missing" ) {
+            if( inkFile != this.mainInk && !inkFile.hasUnsavedChanges ) {
+                this.removeInkFile(inkFile);
+                return;
+            }
+
+            // What's in the editor is now the only copy
+            inkFile.hasUnsavedChanges = true;
+        }
+
+        this.refreshUnsavedState(inkFile);
+    } catch(err) {
+        console.error(`Failed to check ${inkFile.relativePath()} on disk`, err);
+    }
 }
 
 InkProject.prototype.showInkFile = function(inkFile) {
@@ -308,61 +330,63 @@ InkProject.prototype.showInkFile = function(inkFile) {
     }
 }
 
-InkProject.prototype.save = function(arg1, arg2) {
+InkProject.prototype.save = async function(arg1, arg2) {
 
     var callback = (typeof arg1 === 'function') ? arg1 : ((typeof arg2 === 'function') ? arg2 : null);
 
-    // Make saving atomic, don't save again if we're already saving
+    // Don't save again if we're already saving
     if( this.saveActive ) {
         if (callback) callback(false);
         return;
     }
     this.saveActive = true;
 
-    var wasUnsaved = !this.mainInk.projectDir;
-
-    var filesRemaining = this.files.length;
-    var includeFiles = _.filter(this.files, f => f != this.mainInk);
-
-    var allSuccess = true;
-
-    var singleFileSaveComplete = (file, success) => {
-        allSuccess = allSuccess && success;
-        if( success ) this.unsavedFiles.remove(file);
-
-        filesRemaining--;
-        if( filesRemaining == 0 ) {
-            this.refreshUnsavedChanges();
-
-            if( allSuccess )
-                InkProject.events.didSave();
-
-            this.saveActive = false;
-            
-            if (callback) callback(allSuccess);
-        }
+    var allSuccess = false;
+    try {
+        allSuccess = await this.saveChangedFiles();
+    } finally {
+        this.saveActive = false;
     }
 
-    // Save main ink to ensure the other files have a base directory path
-    this.mainInk.save(success => {
-        singleFileSaveComplete(this.mainInk, success);
+    if( allSuccess )
+        InkProject.events.didSave();
 
+    if (callback) callback(allSuccess);
+}
+
+InkProject.prototype.saveChangedFiles = async function() {
+    var wasUnsaved = !this.mainInk.projectDir;
+
+    // Save main ink to ensure the other files have a base directory path
+    var allSuccess = await this.saveFile(this.mainInk);
+
+    // Cancelled choosing where to save
+    if( !this.mainInk.projectDir ) return false;
+
+    if( allSuccess )
         ipcRenderer.send("main-file-saved", this.mainInk.absolutePath());
 
-        // May not be a success if cancelled, in which case we stop early
-        if( success ) {
+    if( wasUnsaved ) this.startFileWatching();
 
-            if( wasUnsaved ) this.startFileWatching();
+    // One at a time, since each one could need to ask a question
+    for(let inkFile of _.without(this.files, this.mainInk)) {
+        if( inkFile.hasUnsavedChanges && !await this.saveFile(inkFile) )
+            allSuccess = false;
+    }
 
-            includeFiles.forEach(f => f.save(success => singleFileSaveComplete(f, success)));
-        } 
-        
-        // Cancel the save process because main ink file save failed
-        else {
-            this.saveActive = false;
-            if (callback) callback(false);
-        }
-    });
+    return allSuccess;
+}
+
+InkProject.prototype.saveFile = async function(inkFile) {
+    var success = false;
+    try {
+        success = await inkFile.save();
+    } catch(err) {
+        console.error(err);
+        alert(`Failed to save file '${inkFile.absolutePath()}'`);
+    }
+    this.refreshUnsavedState(inkFile);
+    return success;
 }
 
 // Helper to copy a file whilst optionally transforming the content
@@ -601,12 +625,11 @@ InkProject.prototype.inkFileWithId = function(id) {
     return _.find(this.files, f => f.id == id);
 }
 
-InkProject.prototype.deleteInkFile = function(inkFile) {
+// Only takes the file out of the project - never deletes anything from disk
+InkProject.prototype.removeInkFile = function(inkFile) {
 
     if( this.activeInkFile == inkFile )
         this.showInkFile(this.mainInk);
-
-    inkFile.deleteFromDisk();
 
     this.files.remove(inkFile);
 
