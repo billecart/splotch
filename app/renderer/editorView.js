@@ -35,6 +35,14 @@ var events = {
 };
 
 editor.setShowPrintMargin(false);
+
+// Ace measures the system scroll bar, which is 0 wide on macOS when bars
+// overlay, but ours is always shown at .75rem (see main.css). Reserve that
+// width so the bar never covers the end of a line.
+const scrollBarV = editor.renderer.scrollBarV;
+scrollBarV.width = 0.75 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+scrollBarV.element.style.width = scrollBarV.width + "px";
+editor.resize(true);
 editor.setOptions({
     enableBasicAutocompletion: true, // defaults only, will be overriden by setAutoCompleteDisabled
     enableLiveAutocompletion: true,

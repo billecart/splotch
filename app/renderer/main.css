@@ -955,3 +955,19 @@ img.issue-icon.warning {
 .sidebar .nav-wrapper::-webkit-scrollbar-thumb {
   background: #DDDDDD;
 }
+
+/* Code pane scroll bar: must stand out from the #f3f3f3 editor background */
+#editor .ace_scrollbar-v::-webkit-scrollbar-thumb {
+  background: #909090;
+  min-height: 40px;
+}
+
+#editor .ace_scrollbar-v::-webkit-scrollbar-thumb:hover,
+#editor .ace_scrollbar-v::-webkit-scrollbar-thumb:active {
+  background: #6A6A6A;
+}
+
+/* Keep the divider's drag area off the code pane scroll bar beside it */
+.twopane .split .grip {
+  left: 0;
+}

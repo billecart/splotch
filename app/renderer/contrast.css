@@ -194,3 +194,14 @@
 .window.contrast .sidebar .nav-wrapper::-webkit-scrollbar-thumb {
     background: #323232;
 }
+
+/* Code pane scroll bar: must stand out from the #222 editor background */
+.window.contrast #editor .ace_scrollbar-v::-webkit-scrollbar-thumb {
+  background: #707070;
+  min-height: 40px;
+}
+
+.window.contrast #editor .ace_scrollbar-v::-webkit-scrollbar-thumb:hover,
+.window.contrast #editor .ace_scrollbar-v::-webkit-scrollbar-thumb:active {
+  background: #929292;
+}
